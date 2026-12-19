@@ -1,0 +1,5 @@
+site/data.enc
+__pycache__/
+.pytest_cache/
+.env
+*.yaml

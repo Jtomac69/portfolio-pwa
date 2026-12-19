@@ -1,0 +1,52 @@
+name: Aggiorna dati portafoglio
+
+on:
+  schedule:
+    # UTC. Ogni 30 min dalle 07:10 alle 21:40 (Europa + USA), lun-ven, più una chiusura definitiva alle 22:20.
+    # GitHub può ritardare i job schedulati di qualche minuto.
+    - cron: "10,40 7-21 * * 1-5"
+    - cron: "20 22 * * 1-5"
+    - cron: "0 9 * * 6"          # sabato: dati di chiusura del venerdì consolidati
+  push:
+    branches: [main]
+    paths: ["holdings.enc", "builder/**", "site/**", ".github/workflows/**"]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: builder/requirements.txt
+      - run: pip install -r builder/requirements.txt
+      - name: Scarica prezzi (yfinance) e cifra i dati
+        env:
+          PWA_PASSPHRASE: ${{ secrets.PWA_PASSPHRASE }}
+        run: python builder/build.py
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
