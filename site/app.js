@@ -2,7 +2,11 @@
 "use strict";
 
 const HZ = ["1D", "1W", "1M", "3M", "6M", "YTD", "1Y", "2Y"];
-const TABS = [["andamento", "Andamento"], ["titoli", "Titoli"], ["settori", "Settori"], ["portafoglio", "Portafoglio"]];
+const TABS = [["andamento", "Andamento"], ["titoli", "Titoli"], ["settori", "Settori"], ["rischio", "Rischio"],
+  ["portafoglio", "Portafoglio"]];
+// stati: colori di stato riservati, sempre con etichetta testuale accanto
+const REGIME_STYLE = { "calma": ["#0ca30c", "Calma"], "normale": ["#9c9c9c", "Normale"],
+  "agitata": ["#fab219", "Agitata"], "molto agitata": ["#d03b3b", "Molto agitata"] };
 // colore per settore: posizione fissa (segue l'entità, non la classifica)
 const SECTOR_ORDER = ["Tech/Growth", "Energy", "Difesa", "Banche", "Utility", "Oro/Commodities", "Pharma",
   "Beni di consumo", "Assicurazioni", "Industriali", "Telecom", "Altro"];
@@ -354,6 +358,74 @@ function renderPortafoglio() {
   void prev;
 }
 
+const fmtD = (s) => new Date(s + "T12:00:00").toLocaleDateString("it-IT", { day: "numeric", month: "short", year: "numeric" });
+const sedute = (n) => {
+  if (n == null) return "–";
+  const m = n / 21, mt = m < 1 ? (Math.round(m * 10) / 10).toString().replace(".", ",") : nf0.format(m);
+  return `${nf0.format(n)} sedute (~${mt} ${mt === "1" ? "mese" : "mesi"})`;
+};
+
+const ogni = (m) => {
+  if (m == null) return "–";
+  if (m < 1) { const n = Math.max(1, Math.round(m * 21)); return n === 1 ? "ogni seduta" : `${n} sedute`; }
+  const k = Math.round(m); return k === 1 ? "1 mese" : `${k} mesi`;
+};
+
+function renderRischio() {
+  const rk = S.data.rischio;
+  $("r-empty").classList.toggle("hidden", !!rk);
+  $("r-body").classList.toggle("hidden", !rk);
+  if (!rk) return;
+  $("r-since").textContent = `composizione attuale dal ${fmtD(rk.dal)}`;
+  const v20 = rk.vol["20"], st = REGIME_STYLE[rk.regime] || ["#9c9c9c", rk.regime || "–"];
+  const g = rk.garch;
+  $("r-regime").innerHTML =
+    `<div class="badge"><span class="dot" style="background:${st[0]}"></span>${esc(st[1])}</div>`
+    + `<div class="kv">`
+    + `<div><span>Volatilità 20 sedute</span><b>${pct(v20.attuale)}</b><span>${nf0.format(v20.percentile * 100)}° percentile storico</span></div>`
+    + (g ? `<div><span>Prevista prossime 20 sedute</span><b>${pct(g.term["20"])}</b><span>lungo periodo ${pct(g.lungo)} · emivita ${nf0.format(g.emivita)} sedute</span></div>` : "")
+    + `<div><span>Dispersione (carta EWMS)</span><b>${rk.cc.dispersione.startsWith("fuori") ? "fuori limite" : rk.cc.dispersione.startsWith("in") ? "normale" : "sotto la norma"}</b><span>${rk.cc.fuori_60} sedute fuori limite su 60</span></div>`
+    + `<div><span>Direzione (carta EWMA)</span><b>${rk.cc.media.startsWith("in") ? "in controllo" : rk.cc.media.includes("negativa") ? "deriva negativa" : "deriva positiva"}</b><span>media giornaliera rispetto al normale</span></div>`
+    + `</div>`
+    + `<table><thead><tr><th>Finestra</th><th>Oggi</th><th>Mediana</th><th>75°</th><th>Max</th><th>Percentile</th></tr></thead><tbody>`
+    + Object.entries(rk.vol).map(([w, x]) => `<tr><td>${w} sedute</td><td><b>${pct(x.attuale)}</b></td><td>${pct(x.mediana)}</td><td>${pct(x.p75)}</td><td>${pct(x.max)}</td><td>${nf0.format(x.percentile * 100)}°</td></tr>`).join("")
+    + `</tbody></table><div class="small" style="margin-top:6px">La volatilità è la parte prevedibile del rischio (si raggruppa nel tempo); la direzione dei prezzi no. Vista descrittiva, non un segnale operativo.</div>`;
+
+  const dd = rk.dd;
+  let ddHtml = `<div class="kv"><div><span>Distanza dal massimo</span><b class="${cls(dd.attuale)}">${spct(dd.attuale)}</b>`
+    + `<span>${dd.picco ? "dal " + fmtD(dd.picco) + ` (${dd.sedute_dal_picco} sedute)` : "sul massimo"}</span></div>`;
+  if (dd.minimo_episodio != null) ddHtml += `<div><span>Minimo dell'episodio</span><b class="down">${spct(dd.minimo_episodio)}</b><span>il ${fmtD(dd.data_minimo)} · fase: ${dd.fase}</span></div>`;
+  ddHtml += `<div><span>Peggior calo dal ${new Date(rk.dal).getFullYear()}</span><b class="down">${spct(dd.max)}</b><span>stessa composizione</span></div></div>`;
+  if (dd.n_rec) {
+    const main = dd.fase === "risalita"
+      ? `Sei <b>in risalita</b>. Nei ${dd.n_rec} cali passati arrivati almeno a questo livello, da quando la ripresa li ha riportati qui al nuovo massimo sono mancate in mediana <b>${sedute(dd.rec_su)}</b>${dd.n_rec > 1 ? ` (da ${dd.rec_su_min} a ${dd.rec_su_max})` : ""}.`
+      : `Sei <b>in discesa</b>. Nei ${dd.n_rec} cali passati arrivati almeno a questo livello, da qui al nuovo massimo sono servite in mediana <b>${sedute(dd.rec_giu)}</b>, compresa l'eventuale ulteriore discesa.`;
+    ddHtml += `<div class="note">${main} Più sotto di oggi nel ${pct(dd.quota_peggiori).replace(",00", "")} dei giorni. Pochi episodi: sono precedenti, non probabilità.</div>`;
+  } else if (dd.attuale < -0.01) {
+    ddHtml += `<div class="note">Nessun calo storico così profondo poi recuperato con questa composizione.</div>`;
+  }
+  $("r-dd").innerHTML = ddHtml;
+
+  // grafico underwater sull'orizzonte scelto (1D e 1W mostrano 1 mese)
+  const hz = (S.hz === "1D" || S.hz === "1W") ? "1M" : S.hz;
+  const startDate = S.data.date[S.data.orizzonti[hz] ?? 0];
+  const ds = rk.dd_serie, i0 = Math.max(0, ds.date.findIndex((x) => x >= startDate));
+  lineChart($("c-dd"), ds.date.slice(i0), [{ name: "Drawdown", color: "var(--down)", y: ds.v.slice(i0) }], {
+    hz, label: "Distanza dal massimo precedente",
+    fmtY: (v, axis) => axis ? nf0.format(v * 100) + "%" : spct(v),
+  });
+  $("c-dd-note").textContent = "Composizione di oggi applicata ai prezzi passati (dividendi inclusi): descrive questo portafoglio, non il rendimento storico del conto."
+    + (S.hz === "1D" || S.hz === "1W" ? " Per 1D e 1W è mostrato l'ultimo mese." : "");
+
+  $("t-rar").innerHTML = `<thead><tr><th>Orizzonte</th><th>Rendimento</th><th>Frequenza</th><th>Una volta ogni</th></tr></thead><tbody>`
+    + rk.rarita.map((x) => `<tr><td>${esc(x.orizzonte.replace(/^1 sedute$/, "1 seduta"))}</td><td class="${cls(x.rendimento)}">${spct(x.rendimento)}</td>`
+      + `<td>${pct(x.frequenza)}<span class="sub">${x.lato === "calo" ? "cali" : "rialzi"} così o più ampi</span></td>`
+      + `<td>${ogni(x.ogni_mesi)}</td></tr>`).join("") + "</tbody>";
+  $("t-worst").innerHTML = `<thead><tr><th>Picco</th><th>Minimo</th><th>Calo</th><th>Recupero dal minimo</th></tr></thead><tbody>`
+    + rk.peggiori.map((e) => `<tr><td>${fmtD(e.picco)}</td><td>${fmtD(e.minimo)}</td><td class="down">${spct(e.profondita)}</td>`
+      + `<td>${e.recupero ? sedute(e.sedute_recupero) : "<b>in corso</b>"}</td></tr>`).join("") + "</tbody>";
+}
+
 function renderFooter() {
   $("foot").innerHTML = `${esc(S.data.note)}<br>P&amp;L % = rendimento time-weighted nel periodo (gli acquisti e le vendite non lo falsano). `
     + `Carico = costo in € registrato nell'app. Sola lettura: le operazioni si registrano nell'app sul PC.<br>`
@@ -369,6 +441,7 @@ function render() {
   if (S.tab === "titoli") renderTitoli();
   if (S.tab === "settori") renderSettori();
   if (S.tab === "portafoglio") renderPortafoglio();
+  if (S.tab === "rischio") renderRischio();
   renderFooter();
 }
 

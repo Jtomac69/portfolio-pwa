@@ -28,9 +28,11 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).parent))
 import pwacrypto  # noqa: E402
+import regime  # noqa: E402  (copia identica di portfolio_app/core/regime.py)
 
 ROOT = Path(__file__).resolve().parents[1]
-DAYS_BACK = 800                      # 2 anni + margine per l'orizzonte 2Y
+DAYS_BACK = 800                      # 2 anni + margine per l'orizzonte 2Y (serie per titolo)
+REGIME_START = "2021-01-01"          # storico per regime e drawdown, come START dell'app
 TZ = "Europe/Rome"
 
 
@@ -129,13 +131,14 @@ def _field(df: pd.DataFrame, field: str, tickers: list[str]) -> pd.DataFrame:
 def fetch(tickers: list[str], fx_tickers: list[str]):
     import yfinance as yf
     allt = tickers + fx_tickers
-    start = (dt.date.today() - dt.timedelta(days=DAYS_BACK)).isoformat()
+    start = REGIME_START
     print(f"yfinance: {len(allt)} ticker giornalieri dal {start}", flush=True)
     d = _retry(lambda: yf.download(allt, start=start, interval="1d", auto_adjust=False, actions=True,
                                    group_by="column", progress=False, threads=True))
     close, divs = _field(d, "Close", allt), _field(d, "Dividends", allt).fillna(0.0)
+    adj = _field(d, "Adj Close", allt)
     close.index = pd.to_datetime(close.index).tz_localize(None).normalize()
-    divs.index = close.index
+    divs.index = adj.index = close.index
     print("yfinance: intraday 15m, 5 giorni", flush=True)
     try:
         i = _retry(lambda: yf.download(allt, period="5d", interval="15m", auto_adjust=False,
@@ -152,7 +155,7 @@ def fetch(tickers: list[str], fx_tickers: list[str]):
             quote[t] = yf.Ticker(t).fast_info.get("currency")
         except Exception:
             quote[t] = None
-    return close, divs, intra, quote
+    return close, divs, intra, quote, adj
 
 
 # --------------------------------------------------------------------------- calcolo
@@ -292,13 +295,76 @@ def intraday_block(M, intra: pd.DataFrame, close: pd.DataFrame, quote, q: pd.Dat
             "v": {t: [round(x, 2) for x in vi.loc[keep, t]] for t in tick}}
 
 
+def risk_block(M: dict, px: pd.DataFrame, quote: dict, proxy: dict) -> dict | None:
+    """Regime e drawdown sulla composizione attuale (quantità di oggi sui prezzi passati, rettificati per i
+    dividendi come nell'app). Stesse funzioni di portfolio_app/core/regime.py."""
+    openM = {t: m for t, m in M.items() if m["qty"] > 0}
+    px = px.sort_index()
+    tick = [t for t in openM if t in px]
+    if not tick:
+        return None
+    px = px[px[tick].notna().any(axis=1)]
+    P = eur_prices(px, openM, quote, proxy)
+    tick = [t for t in tick if t in P]
+    V = (P[tick] * pd.Series({t: openM[t]["qty"] for t in tick})).sum(axis=1, min_count=len(tick)).dropna()
+    r = V.pct_change().dropna()
+    r = r[np.isfinite(r)]
+    if len(r) < 300:
+        return None
+    S = regime.summary(r)
+    cone, dd, rar, cc, g = S["cone"], S["dd"], S["rarity"], S["cc"], S["garch"]
+    v20 = cone.loc[20] if 20 in cone.index else None
+    p20 = float(v20["percentile"]) if v20 is not None else None
+    label = (None if p20 is None else "calma" if p20 < 0.25 else "normale" if p20 < 0.75
+             else "agitata" if p20 < 0.90 else "molto agitata")
+    dd_out = {"attuale": dd["attuale"], "max": dd["max"]}
+    if dd["attuale"] < 0 and "picco_attuale" in dd:
+        rq, ru = dd["recupero_da_qui"], dd["recupero_in_risalita"]
+        dd_out |= {"picco": dd["picco_attuale"].strftime("%Y-%m-%d"), "sedute_dal_picco": dd["sedute_dal_picco"],
+                   "fase": dd["fase"], "minimo_episodio": dd["minimo_episodio"],
+                   "data_minimo": dd["data_minimo"].strftime("%Y-%m-%d"),
+                   "quota_peggiori": dd["quota_giorni_peggiori"], "n_rec": int(len(rq)),
+                   "rec_su": float(ru.median()) if len(ru) else None,
+                   "rec_su_min": float(ru.min()) if len(ru) else None, "rec_su_max": float(ru.max()) if len(ru) else None,
+                   "rec_giu": float(rq.median()) if len(rq) else None}
+    worst = dd["peggiori"].head(5)
+    return {
+        "dal": r.index[0].strftime("%Y-%m-%d"), "sedute": int(len(r)), "regime": label,
+        "vol": {str(int(w)): {k: round(float(v), 4) for k, v in row.items()} for w, row in cone.iterrows()},
+        "garch": None if g is None else {"term": {str(int(h)): round(float(v), 4) for h, v in S["garch_term"].items()},
+                                         "emivita": round(float(g["emivita"]), 1),
+                                         "lungo": round(float(np.sqrt(g["var_lp"] * 252) / 100), 4)},
+        "cc": {"media": cc["stato_media"], "dispersione": cc["stato_var"], "fuori_60": cc["giorni_fuori_var_60"]},
+        "dd": dd_out,
+        "dd_serie": {"date": [d.strftime("%Y-%m-%d") for d in dd["dd"].index],
+                     "v": [round(float(x), 4) for x in dd["dd"].values]},
+        "peggiori": [{"picco": e["picco"].strftime("%Y-%m-%d"), "minimo": e["minimo"].strftime("%Y-%m-%d"),
+                      "profondita": round(float(e["profondita"]), 4),
+                      "recupero": None if pd.isna(e["recupero"]) else e["recupero"].strftime("%Y-%m-%d"),
+                      "sedute_recupero": None if pd.isna(e["sedute recupero"]) else int(e["sedute recupero"])}
+                     for _, e in worst.iterrows()],
+        "rarita": [{"orizzonte": k, "rendimento": round(float(x["rendimento"]), 4), "lato": x["lato"],
+                    "frequenza": round(float(x["frequenza"]), 4),
+                    "ogni_mesi": None if pd.isna(x["ogni (mesi)"]) else round(float(x["ogni (mesi)"]), 1)}
+                   for k, x in rar.iterrows()],
+    }
+
+
 def build(H_raw: dict, close: pd.DataFrame, divs: pd.DataFrame, intra: pd.DataFrame, quote: dict,
-          now: dt.datetime | None = None) -> dict:
+          now: dt.datetime | None = None, adj: pd.DataFrame | None = None) -> dict:
     H = normalize_holdings(H_raw)
     M = meta(H)
     proxy = {t: p for t, p in H["proxy"].items() if t in M}
     close = close.sort_index()
     fill_amounts(H, close)
+    try:
+        rischio = risk_block(M, adj if adj is not None and not adj.empty else close, quote, proxy)
+    except Exception as e:  # la scheda Rischio non deve mai bloccare il resto
+        print(f"  regime non calcolato: {e}", flush=True)
+        rischio = None
+    # serie per titolo: solo gli ultimi DAYS_BACK giorni (lo storico lungo serve solo al regime)
+    if len(close):
+        close = close[close.index >= close.index[-1] - pd.Timedelta(days=DAYS_BACK)]
     # solo giorni in cui almeno un titolo in portafoglio ha quotato (niente weekend creati dai cambi)
     tick = [t for t in M if t in close]
     close = close[close[tick].notna().any(axis=1)]
@@ -342,6 +408,7 @@ def build(H_raw: dict, close: pd.DataFrame, divs: pd.DataFrame, intra: pd.DataFr
         "titoli": titoli,
         "intraday": intr,
         "provvisori": [f'{o["ticker"]} del {o["data"]}' for o in prov],
+        "rischio": rischio,
         "note": "P&L lordo (dividendi lordi, senza imposte). Prezzi Yahoo Finance, possibili ritardi di 15-20 min.",
     }
 
@@ -372,8 +439,8 @@ def main():
     M = meta(H)
     tickers = sorted(set(M) | {p for p in H["proxy"].values() if p})
     fx = sorted({f for f in (fx_ticker(c) for c in currencies(H)) if f})
-    close, divs, intra, quote = fetch(tickers, fx)
-    data = _clean(build(H_raw, close, divs, intra, quote))
+    close, divs, intra, quote, adj = fetch(tickers, fx)
+    data = _clean(build(H_raw, close, divs, intra, quote, adj=adj))
     out = ROOT / "site" / "data.enc"
     out.write_text(pwacrypto.encrypt(data, pw))
     print(f"scritto {out} ({out.stat().st_size / 1024:.0f} KB), {len(data['titoli'])} titoli, "

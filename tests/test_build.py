@@ -104,3 +104,20 @@ def test_broker_ops_without_amount_are_estimated():
     X = d["titoli"]["XOM"]
     assert X["f"][10] == pytest.approx(400) and X["f"][20] == pytest.approx(-400)
     assert X["v"][15] == pytest.approx(400) and sum(X["pnl"]) == pytest.approx(0, abs=1e-6)
+
+
+def test_risk_block_on_long_history():
+    idx = pd.bdate_range("2021-01-01", periods=1400)
+    rng = np.random.default_rng(4)
+    a = 10 * np.exp(np.cumsum(rng.normal(0.0003, 0.012, len(idx))))
+    b = 100 * np.exp(np.cumsum(rng.normal(0.0003, 0.015, len(idx))))
+    a[-30:] = a[-31] * np.exp(np.cumsum(rng.normal(-0.01, 0.03, 30)))     # fase agitata finale
+    close = pd.DataFrame({"AAA.MI": a, "BBB": b, "EURUSD=X": 1.1}, index=idx)
+    d = build.build(H([]), close, close * 0, pd.DataFrame(), {}, adj=close)
+    rk = d["rischio"]
+    assert rk is not None and rk["sedute"] > 1300 and rk["regime"] in ("agitata", "molto agitata")
+    assert set(rk["vol"]) == {"10", "20", "60", "120"} and 0 <= rk["vol"]["20"]["percentile"] <= 1
+    assert len(rk["dd_serie"]["date"]) == len(rk["dd_serie"]["v"]) and rk["dd"]["attuale"] <= 0
+    assert [x["orizzonte"] for x in rk["rarita"]] == ["1 sedute", "5 sedute", "10 sedute", "20 sedute"]
+    # le serie per titolo restano limitate agli ultimi ~2 anni
+    assert len(d["date"]) < 600

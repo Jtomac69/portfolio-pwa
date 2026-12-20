@@ -86,6 +86,13 @@ button.lnk, .toggle button { border: 1px solid var(--ring); background: var(--su
 @media (min-width: 900px) { .grid2 { grid-template-columns: 1.4fr 1fr; } .chart { height: 340px; } }
 footer { color: var(--ink2); font-size: 12px; margin-top: 18px; line-height: 1.6; }
 .hidden { display: none !important; }
+.kv { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin: 4px 0 10px; }
+.kv div { background: var(--page); border-radius: 10px; padding: 8px 10px; }
+.kv b { display: block; font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.kv span { font-size: 12px; color: var(--ink2); }
+.badge { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; font-size: 15px; padding: 4px 10px; border-radius: 999px; background: var(--page); }
+.dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+.note { font-size: 13px; line-height: 1.5; margin-top: 8px; }
 </style>
 </head>
 <body>
@@ -146,6 +153,38 @@ footer { color: var(--ink2); font-size: 12px; margin-top: 18px; line-height: 1.6
         <h2><span>P&amp;L per settore · <span class="hzlbl"></span></span>
           <span class="toggle" id="sortsect"><button data-s="pct" class="on">Ordina per %</button><button data-s="eur">per €</button></span></h2>
         <div class="scroll"><table id="t-settori"></table></div>
+      </div>
+    </div>
+
+    <div id="tab-rischio" class="hidden">
+      <div id="r-empty" class="card hidden"><div class="small">Dati di regime non ancora disponibili: compariranno al prossimo aggiornamento automatico.</div></div>
+      <div id="r-body">
+        <div class="grid2">
+          <div class="card">
+            <h2><span>Regime di volatilità</span><span class="small" id="r-since"></span></h2>
+            <div id="r-regime"></div>
+          </div>
+          <div class="card">
+            <h2><span>Drawdown</span></h2>
+            <div id="r-dd"></div>
+          </div>
+        </div>
+        <div class="card">
+          <h2><span>Distanza dal massimo · <span class="hzlbl"></span></span></h2>
+          <div class="chart" id="c-dd"></div>
+          <div class="small" id="c-dd-note"></div>
+        </div>
+        <div class="grid2">
+          <div class="card">
+            <h2><span>Quanto è raro il movimento recente</span></h2>
+            <div class="scroll"><table id="t-rar"></table></div>
+            <div class="small" style="margin-top:6px">Frequenza = quota delle finestre storiche con un movimento uguale o più ampio nello stesso verso.</div>
+          </div>
+          <div class="card">
+            <h2><span>I 5 cali peggiori</span></h2>
+            <div class="scroll"><table id="t-worst"></table></div>
+          </div>
+        </div>
       </div>
     </div>
 

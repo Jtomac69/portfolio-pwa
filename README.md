@@ -24,6 +24,7 @@ App Docker (mini PC)  ──holdings.enc (cifrato)──▶  GitHub repo  ──
 | Andamento | Grafico 1D · 1W (ogni 15 minuti) · 1M · 3M · 6M · YTD · 1Y · 2Y (chiusure giornaliere), in % (time-weighted) o in € (P&L cumulato) |
 | Titoli | P&L € e % di ogni titolo nell'orizzonte scelto, ordinabile per % o per €; si possono includere i titoli venduti nel periodo |
 | Settori | Rendimento cumulato per settore (stessi orizzonti), tabella P&L, peso e valore |
+| Rischio | Regime di volatilità (percentile storico, previsione GARCH, carte di controllo), drawdown in corso con fase e tempi di recupero storici, grafico della distanza dal massimo, rarità del movimento recente, 5 cali peggiori. Calcolati sulla composizione attuale dal 2021, con le stesse funzioni dell'app |
 | Portafoglio | Quantità, prezzo, variazione del giorno, valore, peso, carico, P&L da carico |
 
 Metodo: P&L giornaliero = q(t−1)·ΔP + dividendi lordi + effetto di esecuzione delle operazioni del giorno.
@@ -85,6 +86,7 @@ Riferimenti: GIPS; Bacon, *Practical Portfolio Performance Measurement*, cap. 2.
 ```
 builder/build.py        download yfinance + calcolo + cifratura (gira nella Action)
 builder/pwacrypto.py    AES-GCM/PBKDF2 compatibile con WebCrypto (copia identica in portfolio_app/core)
+builder/regime.py       regime e drawdown: copia identica di portfolio_app/core/regime.py (aggiornarle insieme)
 site/                   la PWA: index.html, app.js, sw.js (offline), manifest, icone
 tests/                  pytest sul calcolo (identità P&L, split, pence, proxy, operazioni broker)
 .github/workflows/      schedulazione e deploy su Pages (senza commit dei dati)
