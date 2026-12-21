@@ -4,6 +4,7 @@ on:
   schedule:
     # UTC. Ogni 30 min dalle 07:10 alle 21:40 (Europa + USA), lun-ven, più una chiusura definitiva alle 22:20.
     # GitHub può ritardare i job schedulati di qualche minuto.
+    # Riattivato
     - cron: "10,40 7-21 * * 1-5"
     - cron: "20 22 * * 1-5"
     - cron: "0 9 * * 6"          # sabato: dati di chiusura del venerdì consolidati
