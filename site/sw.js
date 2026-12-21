@@ -1,5 +1,5 @@
 /* Service worker: guscio dell'app in cache (offline), dati sempre dalla rete con copia di riserva. */
-const VERSION = "pf-v2";
+const VERSION = "pf-v3";
 const SHELL = ["./", "index.html", "app.js", "manifest.webmanifest", "icons/icon-192.png", "icons/icon-512.png",
   "icons/apple-touch-icon.png"];
 

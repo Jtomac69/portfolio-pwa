@@ -10,7 +10,8 @@ const REGIME_STYLE = { "calma": ["#0ca30c", "Calma"], "normale": ["#9c9c9c", "No
 // colore per settore: posizione fissa (segue l'entità, non la classifica)
 const SECTOR_ORDER = ["Tech/Growth", "Energy", "Difesa", "Banche", "Utility", "Oro/Commodities", "Pharma",
   "Beni di consumo", "Assicurazioni", "Industriali", "Telecom", "Altro"];
-const KEY_PW = "pf.pw", KEY_UI = "pf.ui";
+const KEY_PW = "pf.pw", KEY_UI = "pf.ui", KEY_WAIT = "pf.wait";
+const WAIT_MS = 10 * 60e3;          // dopo «Ricalcola» la PWA controlla i dati nuovi per 10 minuti
 
 const S = { data: null, hz: "1M", tab: "andamento", unit: "pct", sort: "pct", sortSect: "pct", showClosed: false,
   hidden: new Set(), loadedAt: 0 };
@@ -465,9 +466,12 @@ function setupControls() {
   $("sortsect").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; S.sortSect = b.dataset.s; syncToggles(); render(); saveUI(); };
   $("showclosed").onchange = (e) => { S.showClosed = e.target.checked; render(); };
   $("refresh").onclick = () => refresh(true);
+  setupRecalc();
   let rt; window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(render, 150); });
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible" && Date.now() - S.loadedAt > 10 * 60e3) refresh(false);
+    if (document.visibilityState !== "visible") return;
+    if (waiting()) checkRecalc();
+    else if (Date.now() - S.loadedAt > 10 * 60e3) refresh(false);
   });
   syncToggles();
 }
@@ -479,6 +483,59 @@ async function refresh(manual) {
   catch (e) { if (manual) alertBox("Aggiornamento non riuscito: " + e.message); }
   finally { b.disabled = false; b.textContent = "↻ Aggiorna"; }
 }
+// ------------------------------------------------------------------ ricalcolo su GitHub
+/* La PWA non ha (e non deve avere) un token GitHub: «Ricalcola» apre la pagina del workflow, dove si tocca
+   «Run workflow». Tornati qui, la PWA controlla ogni 20 secondi se GitHub ha pubblicato dati nuovi. */
+function workflowUrl() {
+  const host = location.hostname, seg = location.pathname.split("/").filter(Boolean)[0];
+  if (!host.endsWith(".github.io") || !seg) return null;
+  return `https://github.com/${host.split(".")[0]}/${seg}/actions/workflows/update.yml`;
+}
+function waiting() {
+  try {
+    const w = JSON.parse(store.get(KEY_WAIT) || "null");
+    if (w && Date.now() - w.t < WAIT_MS) return w;
+  } catch (e) { /* */ }
+  store.del(KEY_WAIT);
+  return null;
+}
+function recalcNote(html) {
+  const n = $("recalc-note");
+  n.classList.toggle("hidden", !html);
+  n.innerHTML = html || "";
+}
+let recalcTimer = null;
+function setupRecalc() {
+  const url = workflowUrl(), b = $("recalc");
+  if (!url) return;                                    // in locale o su un altro dominio: niente pulsante
+  b.classList.remove("hidden");
+  b.onclick = () => {
+    store.set(KEY_WAIT, JSON.stringify({ gen: S.data ? S.data.generato : null, t: Date.now() }));
+    recalcNote("Su GitHub tocca <b>Run workflow</b> → <b>Run workflow</b>. Poi torna qui: i dati si aggiornano da soli appena pronti (1–2 minuti).");
+    window.open(url, "_blank", "noopener");
+    startPolling();
+  };
+}
+function startPolling() {
+  clearInterval(recalcTimer);
+  recalcTimer = setInterval(() => { if (document.visibilityState === "visible") checkRecalc(); }, 20000);
+}
+async function checkRecalc() {
+  const w = waiting();
+  if (!w) { clearInterval(recalcTimer); recalcNote(""); return; }
+  try {
+    await load(S.pw);
+    if (S.data && S.data.generato !== w.gen) {
+      store.del(KEY_WAIT); clearInterval(recalcTimer); render();
+      recalcNote("✅ Dati ricalcolati.");
+      setTimeout(() => recalcNote(""), 8000);
+    } else {
+      const s = Math.round((Date.now() - w.t) / 1000);
+      recalcNote(`⏳ In attesa del ricalcolo su GitHub… (${s < 60 ? s + " s" : Math.floor(s / 60) + " min"})`);
+    }
+  } catch (e) { /* rete assente: riprova al giro successivo */ }
+}
+
 function alertBox(msg) { $("warns").insertAdjacentHTML("afterbegin", `<div class="warn">${esc(msg)}</div>`); }
 
 async function unlock(pw, remember) {
@@ -487,6 +544,7 @@ async function unlock(pw, remember) {
   if (remember) store.set(KEY_PW, pw);
   $("lock").classList.add("hidden"); $("app").classList.remove("hidden");
   render();
+  if (waiting()) { startPolling(); checkRecalc(); }
 }
 
 async function start() {
