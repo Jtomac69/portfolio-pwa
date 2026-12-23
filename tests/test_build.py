@@ -121,3 +121,127 @@ def test_risk_block_on_long_history():
     assert [x["orizzonte"] for x in rk["rarita"]] == ["1 sedute", "5 sedute", "10 sedute", "20 sedute"]
     # le serie per titolo restano limitate agli ultimi ~2 anni
     assert len(d["date"]) < 600
+
+
+# ------------------------------------------------------------------ scaricamenti parziali di Yahoo
+def _abc():
+    return frame(**{"AAA.MI": np.linspace(10, 12, 60), "BBB": np.linspace(100, 110, 60), "EURUSD=X": [1.1] * 60})
+
+
+def _tot(d):
+    return sum(T["v"][-1] for T in d["titoli"].values())
+
+
+def test_repair_downloads_only_missing_series():
+    good = _abc()
+    bad = good.copy()
+    bad["AAA.MI"] = np.nan
+    calls = []
+
+    def one(t):
+        calls.append(t)
+        if len(calls) == 1:
+            raise RuntimeError("rate limit")
+        return pd.DataFrame({"Close": good[t], "Adj Close": good[t], "Dividends": 0.0}).tz_localize("Europe/Rome")
+    c, d, a = build.repair(bad, bad * 0, bad.copy(), list(good), one, waits=(0, 0, 0))
+    assert calls == ["AAA.MI", "AAA.MI"]
+    pd.testing.assert_frame_equal(c, good, check_freq=False)
+    assert a["AAA.MI"].notna().all() and (d == 0).all().all()
+
+
+def test_stale_series_is_detected():
+    c = _abc()
+    c.loc[IDX[-8]:, "BBB"] = np.nan
+    assert build.missing_series(c, list(c)) == ["BBB"]
+
+
+def test_missing_title_uses_previous_data():
+    full = _abc()
+    old = build.build(H([]), full.iloc[:58], full.iloc[:58] * 0, pd.DataFrame(), {})
+    bad = full.copy()
+    bad["AAA.MI"] = np.nan
+    d = build.build(H([]), bad, bad.fillna(0) * 0, pd.DataFrame(), {}, prev=old)
+    A = d["titoli"]["AAA.MI"]
+    assert A["v"][-1] == pytest.approx(100 * full["AAA.MI"].iloc[57], abs=.01) and A["pnl"][-1] == 0
+    assert A["base"][-1] == A["v"][-2] and len(A["v"]) == 60
+    assert d["mancanti"] == [] and d["non_aggiornati"][0]["t"] == "AAA.MI"
+    assert _tot(d) == pytest.approx(A["v"][-1] + 10 * 110 / 1.1, abs=.02)
+
+
+def test_missing_title_without_previous_is_declared():
+    bad = _abc()
+    bad["AAA.MI"] = np.nan
+    d = build.build(H([]), bad, bad.fillna(0) * 0, pd.DataFrame(), {})
+    assert d["mancanti"] == ["AAA.MI"] and "AAA.MI" not in d["titoli"]
+
+
+def test_missing_fx_uses_previous_for_all_usd_titles():
+    full = _abc()
+    old = build.build(H([]), full, full * 0, pd.DataFrame(), {})
+    bad = full.copy()
+    bad["EURUSD=X"] = np.nan
+    d = build.build(H([]), bad, bad.fillna(0) * 0, pd.DataFrame(), {}, prev=old)
+    assert _tot(d) == pytest.approx(_tot(old)) and d["non_aggiornati"][0]["t"] == "BBB"
+
+
+def test_complete_download_has_no_warnings():
+    c = _abc()
+    d = build.build(H([]), c, c * 0, pd.DataFrame(), {})
+    assert d["mancanti"] == [] and d["non_aggiornati"] == []
+
+
+def _intra(full, days=5):
+    ix = pd.DatetimeIndex([d + pd.Timedelta(hours=h) for d in IDX[-days:] for h in range(8, 17)], tz="UTC")
+    return pd.DataFrame({t: [full[t].loc[pd.Timestamp(x.date())] for x in ix] for t in full}, index=ix)
+
+
+def test_missing_intraday_does_not_create_false_drop():
+    """Senza prezzi a 15 min per un titolo il grafico 1D non deve partire da un prezzo di 5 giorni prima."""
+    full = _abc()
+    full["AAA.MI"] = [10.0] * 54 + [10, 11, 12, 13, 14, 15]
+    I = _intra(full)
+    I["AAA.MI"] = np.nan
+    d = build.build(H([]), full, full * 0, I, {})
+    X, prev = d["intraday"], d["titoli"]["AAA.MI"]["v"][-2]
+    k = [j for j, g in enumerate(X["giorno"]) if g == d["date"][-1]]
+    assert X["v"]["AAA.MI"][k[0]] == pytest.approx(prev) and X["v"]["AAA.MI"][k[-1]] == pytest.approx(1500)
+
+
+def test_intraday_fills_daily_bar_not_yet_published():
+    full = _abc()
+    late = full.copy()
+    late.iloc[-1, late.columns.get_loc("BBB")] = np.nan
+    I = _intra(full)
+    c = build.refresh_daily(late, I, now=pd.Timestamp("2030-01-01", tz="UTC"))
+    pd.testing.assert_frame_equal(c, full, check_freq=False)
+    c = build.refresh_daily(full.iloc[:-1], I, now=pd.Timestamp("2030-01-01", tz="UTC"))       # seduta tutta assente
+    assert c.index[-1] == IDX[-1] and c["BBB"].iloc[-1] == full["BBB"].iloc[-1]
+
+
+def test_open_market_uses_latest_quote():
+    full = _abc()
+    I = _intra(full)
+    I.iloc[-1, I.columns.get_loc("BBB")] = 120.0
+    now = I.index[-1] + pd.Timedelta(minutes=20)
+    assert build.refresh_daily(full, I, now=now)["BBB"].iloc[-1] == 120
+    assert build.refresh_daily(full, I, now=now + pd.Timedelta(hours=3))["BBB"].iloc[-1] == full["BBB"].iloc[-1]
+
+
+def test_one_session_lag_is_reported():
+    full = _abc()
+    full["CCC"] = 5.0
+    full.iloc[-1, full.columns.get_loc("BBB")] = np.nan
+    pos = {t: {"qty": 1, "ccy": "EUR", "settore": "X"} for t in ("BBB", "CCC")}
+    d = build.build(H([], pos=pos), full, full.fillna(0) * 0, pd.DataFrame(), {})
+    assert [x["t"] for x in d["non_aggiornati"]] == ["BBB"] and d["mancanti"] == []
+
+
+def test_todays_date_with_yesterdays_price_is_replaced_and_time_shown():
+    full = _abc()
+    old = full.copy()
+    old.iloc[-1, old.columns.get_loc("BBB")] = full["BBB"].iloc[-2]
+    I = _intra(full)
+    c = build.refresh_daily(old, I, now=pd.Timestamp("2030-01-01", tz="UTC"))
+    assert c["BBB"].iloc[-1] == full["BBB"].iloc[-1]
+    d = build.build(H([]), c, c * 0, I, {})
+    assert d["titoli"]["BBB"]["ultimo"]["ora"] == I.index[-1].tz_convert("Europe/Rome").strftime("%H:%M")

@@ -17,10 +17,12 @@ quantità anteriori a uno split vengono convertite in azioni di oggi (come nell'
 from __future__ import annotations
 
 import datetime as dt
+import logging
 import math
 import os
 import sys
 import time
+import urllib.request
 from pathlib import Path
 
 import numpy as np
@@ -34,6 +36,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DAYS_BACK = 800                      # 2 anni + margine per l'orizzonte 2Y (serie per titolo)
 REGIME_START = "2021-01-01"          # storico per regime e drawdown, come START dell'app
 TZ = "Europe/Rome"
+STALE_DAYS = 5                       # oltre questi giorni di ritardo un prezzo è considerato fermo
 
 
 # --------------------------------------------------------------------------- holdings
@@ -128,8 +131,92 @@ def _field(df: pd.DataFrame, field: str, tickers: list[str]) -> pd.DataFrame:
     return out.reindex(columns=tickers).astype(float)
 
 
+def _group(t: str) -> str:
+    return "FX" if t.endswith("=X") else "EU" if "." in t else "USA"
+
+
+def lagging(close: pd.DataFrame, tickers: list[str]) -> list[str]:
+    """Ticker con l'ultimo prezzo di una seduta precedente rispetto agli altri della stessa area."""
+    last = {t: close[t].last_valid_index() for t in tickers if t in close and close[t].notna().any()}
+    top = {}
+    for t, d in last.items():
+        top[_group(t)] = max(d, top.get(_group(t), d))
+    return [t for t, d in last.items() if d < top[_group(t)]]
+
+
+def local_days(ix) -> pd.DatetimeIndex:
+    return pd.DatetimeIndex(ix.tz_convert(TZ).tz_localize(None).normalize())
+
+
+def refresh_daily(close: pd.DataFrame, intra: pd.DataFrame, now: pd.Timestamp | None = None) -> pd.DataFrame:
+    """Completa le chiusure giornaliere con i prezzi a 15 minuti: riempie le sedute che Yahoo non ha ancora
+    nella serie giornaliera e, a mercato aperto (ultimo prezzo da meno di 45 min), usa quello più recente."""
+    if intra is None or intra.empty:
+        return close
+    now = now or pd.Timestamp.now(tz="UTC")
+    intra, close = intra.sort_index(), close.sort_index().copy()
+    days = local_days(intra.index)
+    for t in [t for t in intra.columns if t in close]:
+        s = intra[t].dropna()
+        if s.empty:
+            continue
+        by_day = s.groupby(local_days(s.index)).last()
+        for d, p in by_day.items():
+            if d not in close.index:
+                if t.endswith("=X"):
+                    continue                                    # i cambi quotano anche nei festivi
+                close.loc[d] = np.nan
+            older = close[t][close.index < d].dropna()
+            frozen = len(older) and close.at[d, t] == older.iloc[-1]          # data di oggi, prezzo di ieri
+            if pd.isna(close.at[d, t]) or frozen or \
+                    (d == days.max() and now - s.index[-1] < pd.Timedelta(minutes=45)):
+                close.at[d, t] = float(p)
+    return close.sort_index()
+
+
+def missing_series(close: pd.DataFrame, tickers: list[str]) -> list[str]:
+    """Ticker senza dati, o fermi da oltre STALE_DAYS rispetto al più aggiornato (scaricamento parziale)."""
+    last = {t: close[t].last_valid_index() if t in close else None for t in tickers}
+    ref = max((d for d in last.values() if d is not None), default=None)
+    return [t for t, d in last.items() if d is None or (ref - d).days > STALE_DAYS]
+
+
+def repair(close, divs, adj, tickers, one, waits=(5, 20, 60)):
+    """Riscarica uno per uno i ticker che Yahoo non ha restituito: yf.download non segnala errori parziali.
+    `one(t)` = DataFrame giornaliero con Close, Adj Close, Dividends. I nomi non vanno nel log: è pubblico."""
+    todo = list(dict.fromkeys(missing_series(close, tickers) + lagging(close, tickers)))
+    for k, w in enumerate(waits):
+        if not todo:
+            break
+        print(f"  {len(todo)} serie mancanti o ferme: tentativo {k + 1} tra {w} s", flush=True)
+        time.sleep(w)
+        for t in todo:
+            try:
+                h = one(t)
+                if h is None or h.empty or h["Close"].dropna().empty:
+                    continue
+                h = h.copy()
+                h.index = pd.DatetimeIndex([pd.Timestamp(x.date()) for x in pd.to_datetime(h.index)])
+                h = h[~h.index.duplicated(keep="last")]
+                old = close[t].last_valid_index() if t in close else None
+                if old is not None and h["Close"].last_valid_index() <= old:
+                    continue
+                idx = close.index.union(h.index)
+                close, divs, adj = close.reindex(idx), divs.reindex(idx).fillna(0.0), adj.reindex(idx)
+                close[t] = h["Close"].reindex(idx).astype(float)
+                adj[t] = (h["Adj Close"] if "Adj Close" in h else h["Close"]).reindex(idx).astype(float)
+                divs[t] = (h["Dividends"].reindex(idx).fillna(0.0) if "Dividends" in h else 0.0)
+            except Exception as e:
+                print(f"  una serie non recuperata: {type(e).__name__}", flush=True)
+        todo = missing_series(close, tickers)
+    if todo:
+        print(f"  {len(todo)} serie ancora mancanti o ferme", flush=True)
+    return close, divs, adj
+
+
 def fetch(tickers: list[str], fx_tickers: list[str]):
     import yfinance as yf
+    logging.getLogger("yfinance").setLevel(logging.CRITICAL)      # il log delle Actions è pubblico: niente nomi
     allt = tickers + fx_tickers
     start = REGIME_START
     print(f"yfinance: {len(allt)} ticker giornalieri dal {start}", flush=True)
@@ -149,6 +236,10 @@ def fetch(tickers: list[str], fx_tickers: list[str]):
     except Exception as e:
         print(f"  intraday non disponibile: {e}", flush=True)
         intra = pd.DataFrame(columns=allt, dtype=float)
+    close = refresh_daily(close, intra)
+    divs, adj = divs.reindex(close.index).fillna(0.0), adj.reindex(close.index)
+    close, divs, adj = repair(close, divs, adj, allt,
+                              lambda t: yf.Ticker(t).history(start=start, interval="1d", auto_adjust=False, actions=True))
     quote = {}
     for t in tickers:                     # valuta di quotazione (GBp = pence)
         try:
@@ -271,18 +362,26 @@ def horizon_starts(idx: pd.DatetimeIndex) -> dict:
 
 
 def intraday_block(M, intra: pd.DataFrame, close: pd.DataFrame, quote, q: pd.DataFrame, val: pd.DataFrame):
-    """Valore intraday per titolo (15 min) con le quantità del giorno; prezzi mancanti a inizio finestra
-    riempiti con l'ultima chiusura giornaliera precedente."""
+    """Valore intraday per titolo (15 min) con le quantità del giorno. Prima del primo scambio della giornata vale
+    la chiusura giornaliera precedente; un titolo senza prezzi a 15 min in un giorno usa le chiusure giornaliere
+    (mai un prezzo di giorni prima: creava un falso calo a inizio grafico)."""
     if intra is None or intra.empty:
         return None
     intra = intra.sort_index()
     days = pd.DatetimeIndex(intra.index.tz_convert(TZ).tz_localize(None).normalize())
-    first_day = days.min()
-    prev = close[close.index < first_day].ffill()
-    seed = prev.iloc[-1] if len(prev) else pd.Series(dtype=float)
-    I = intra.copy()
-    I.iloc[0] = I.iloc[0].fillna(seed.reindex(I.columns))
-    I = I.ffill()
+    cf = close.sort_index().ffill()
+    parts = []
+    for g in sorted(set(days)):
+        x = intra[days == g].copy()
+        before, upto = cf[cf.index < g], cf[cf.index <= g]
+        none = x.columns[x.isna().all()]                                # nessun prezzo a 15 min quel giorno
+        if len(before):
+            x.iloc[0] = x.iloc[0].fillna(before.iloc[-1].reindex(x.columns))
+        x = x.ffill()
+        if len(upto):                                                   # chiude il giorno sul valore giornaliero
+            x.iloc[-1] = x.iloc[-1].where(~x.columns.isin(none), upto.iloc[-1].reindex(x.columns))
+        parts.append(x)
+    I = pd.concat(parts)
     Pi = eur_prices(I.set_axis(range(len(I))), M, quote, {})          # proxy inutile in 5 giorni
     tick = [t for t in val.columns if t in Pi]
     qd = q.reindex(index=pd.DatetimeIndex(sorted(set(days))), method="ffill")[tick]
@@ -350,8 +449,47 @@ def risk_block(M: dict, px: pd.DataFrame, quote: dict, proxy: dict) -> dict | No
     }
 
 
+def previous(pw: str) -> dict | None:
+    """Ultimi dati pubblicati sul sito (cifrati): riserva per i titoli che Yahoo non restituisce."""
+    owner, _, repo = os.environ.get("GITHUB_REPOSITORY", "").partition("/")
+    if not repo:
+        return None
+    try:
+        url = f"https://{owner.lower()}.github.io/{repo}/data.enc?ts={int(time.time())}"
+        with urllib.request.urlopen(url, timeout=30) as r:
+            return pwacrypto.decrypt(r.read().decode(), pw)
+    except Exception as e:
+        print(f"  dati precedenti non disponibili: {type(e).__name__}", flush=True)
+        return None
+
+
+def reuse(old: dict, old_dates: list, idx: pd.DatetimeIndex, m: dict) -> dict | None:
+    """Serie di un titolo dai dati precedenti, portate sulle date di oggi con l'ultimo prezzo noto."""
+    if not old or not old.get("v") or not any(old["v"]):
+        return None
+    od = pd.to_datetime(old_dates)
+    s = lambda k: pd.Series(old[k], index=od, dtype=float).fillna(0.0)
+    new = idx > od[-1]
+    v = s("v").reindex(idx, method="ffill").fillna(0.0)
+    q0, q1 = float(old.get("qty") or 0), float(m["qty"])
+    if q0 > 0 and q1 != q0:                       # quantità cambiata nel frattempo: stesso prezzo, nuova quantità
+        if new.any():
+            v[new] = v[new] * q1 / q0
+        else:
+            v.iloc[-1] = v.iloc[-1] * q1 / q0
+    elif q0 == 0 and q1 > 0:
+        return None
+    pnl, base, f = (s(k).reindex(idx).fillna(0.0) for k in ("pnl", "base", "f"))
+    base[new] = v.shift(1).fillna(0.0)[new]
+    r = lambda x: [round(float(z), 2) for z in x]
+    return {"settore": m["settore"], "ccy": m["ccy"], "nome": m.get("nome", ""), "qty": round(q1, 6),
+            "costo_eur": round(m["costo_eur"], 2), "aperto": q1 > 0,
+            "ultimo": old.get("ultimo") or {"data": None, "prezzo": None},
+            "v": r(v), "pnl": r(pnl), "base": r(base), "f": r(f)}
+
+
 def build(H_raw: dict, close: pd.DataFrame, divs: pd.DataFrame, intra: pd.DataFrame, quote: dict,
-          now: dt.datetime | None = None, adj: pd.DataFrame | None = None) -> dict:
+          now: dt.datetime | None = None, adj: pd.DataFrame | None = None, prev: dict | None = None) -> dict:
     H = normalize_holdings(H_raw)
     M = meta(H)
     proxy = {t: p for t, p in H["proxy"].items() if t in M}
@@ -389,6 +527,9 @@ def build(H_raw: dict, close: pd.DataFrame, divs: pd.DataFrame, intra: pd.DataFr
         last_px[t] = {"data": s.index[-1].strftime("%Y-%m-%d") if len(s) else None,
                       "prezzo": round(float(s.iloc[-1] * price_scale(t, M[t]["ccy"], quote.get(t))), 4)
                       if len(s) else None}
+        z = intra[t].dropna() if intra is not None and t in intra else pd.Series(dtype=float)
+        if len(z) and len(s) and local_days(z.index[-1:])[0] == s.index[-1]:
+            last_px[t]["ora"] = z.index[-1].tz_convert(TZ).strftime("%H:%M")     # inizio dell'ultimo quarto d'ora
     titoli = {}
     for t in used:
         m = M[t]
@@ -398,6 +539,25 @@ def build(H_raw: dict, close: pd.DataFrame, divs: pd.DataFrame, intra: pd.DataFr
                      "v": [round(x, 2) for x in val[t]], "pnl": [round(x, 2) for x in pnl[t]],
                      "base": [round(x, 2) for x in base[t]], "f": [round(x, 2) for x in flow[t]]}
     intr = intraday_block(M, intra, close, quote, q, val[used])
+    # titoli senza prezzi (o senza cambio): dati precedenti; se non ci sono, il totale è dichiarato incompleto
+    mancanti, riusati = [], []
+    for t, m in M.items():
+        if t in P and P[t].notna().any():
+            continue
+        b = reuse(((prev or {}).get("titoli") or {}).get(t), (prev or {}).get("date") or [], idx, m)
+        if b:
+            titoli[t] = b
+            if intr:
+                intr["v"][t] = [b["v"][-1]] * len(intr["t"])
+            if b["aperto"]:
+                riusati.append(t)
+        elif m["qty"] > 0:
+            mancanti.append(t)
+            titoli.pop(t, None)
+    held = [t for t in used if M[t]["qty"] > 0 and t in close and t not in riusati]
+    fermi = list(dict.fromkeys(lagging(close, held) + [t for t in missing_series(close, held) if close[t].notna().any()]))
+    if rischio is None and prev and (mancanti or riusati):
+        rischio = prev.get("rischio")
     prov = [o for o in H["operazioni"] if o["provvisorio"]]
     return {
         "v": 1,
@@ -409,6 +569,8 @@ def build(H_raw: dict, close: pd.DataFrame, divs: pd.DataFrame, intra: pd.DataFr
         "intraday": intr,
         "provvisori": [f'{o["ticker"]} del {o["data"]}' for o in prov],
         "rischio": rischio,
+        "mancanti": mancanti,
+        "non_aggiornati": [{"t": t, "data": (titoli[t]["ultimo"] or {}).get("data")} for t in riusati + fermi],
         "note": "P&L lordo (dividendi lordi, senza imposte). Prezzi Yahoo Finance, possibili ritardi di 15-20 min.",
     }
 
@@ -440,11 +602,13 @@ def main():
     tickers = sorted(set(M) | {p for p in H["proxy"].values() if p})
     fx = sorted({f for f in (fx_ticker(c) for c in currencies(H)) if f})
     close, divs, intra, quote, adj = fetch(tickers, fx)
-    data = _clean(build(H_raw, close, divs, intra, quote, adj=adj))
+    gaps = [t for t in list(M) + fx if t not in close or close[t].dropna().empty]
+    data = _clean(build(H_raw, close, divs, intra, quote, adj=adj, prev=previous(pw) if gaps else None))
     out = ROOT / "site" / "data.enc"
     out.write_text(pwacrypto.encrypt(data, pw))
     print(f"scritto {out} ({out.stat().st_size / 1024:.0f} KB), {len(data['titoli'])} titoli, "
-          f"{len(data['date'])} giorni, ultimo {data['date'][-1]}", flush=True)
+          f"{len(data['date'])} giorni, ultimo {data['date'][-1]}, {len(data['mancanti'])} titoli mancanti, "
+          f"{len(data['non_aggiornati'])} non aggiornati", flush=True)
 
 
 if __name__ == "__main__":

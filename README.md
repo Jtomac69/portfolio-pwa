@@ -92,3 +92,15 @@ tests/                  pytest sul calcolo (identità P&L, split, pence, proxy, 
 .github/workflows/      schedulazione e deploy su Pages (senza commit dei dati)
 holdings.enc            portafoglio cifrato, scritto dall'app Docker
 ```
+
+## Prezzi vecchi o mancanti
+
+Yahoo a volte restituisce solo una parte dei dati, senza segnalare errori. Il builder:
+
+1. completa le chiusure giornaliere con i prezzi a 15 minuti (e a mercato aperto usa il più recente);
+2. riscarica uno per uno i titoli mancanti o rimasti a una seduta precedente;
+3. se un titolo manca ancora, usa i dati dell'ultima pubblicazione; se non ci sono, lo dichiara.
+
+Nella PWA: scheda **Portafoglio**, data e ora di ogni prezzo (ora di inizio dell'ultimo quarto d'ora); avvisi in alto
+per totale incompleto, prezzi non aggiornati e dati più vecchi di 45 minuti in orario di borsa.
+Il log delle Actions è pubblico: riporta solo conteggi, mai i nomi dei titoli.

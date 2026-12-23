@@ -1,6 +1,6 @@
 /* Service worker: guscio dell'app in cache (offline), dati sempre dalla rete con copia di riserva. */
-const VERSION = "pf-v4";
-const SHELL = ["./", "index.html", "app.js?v=4", "manifest.webmanifest", "icons/icon-192.png", "icons/icon-512.png",
+const VERSION = "pf-v5";
+const SHELL = ["./", "index.html", "app.js?v=5", "manifest.webmanifest", "icons/icon-192.png", "icons/icon-512.png",
   "icons/apple-touch-icon.png"];
 
 self.addEventListener("install", (e) => {

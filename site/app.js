@@ -262,6 +262,11 @@ function renderHeader() {
   const w = [];
   const wd = new Date().getDay();
   if (age > 26 && wd >= 2 && wd <= 6) w.push(`Dati vecchi di ${Math.round(age)} ore: controlla che l'aggiornamento automatico su GitHub sia attivo.`);
+  const hr = new Date().getHours();
+  if (age > 0.75 && age <= 26 && wd >= 1 && wd <= 5 && hr >= 9 && hr < 22)
+    w.push(`🕒 Prezzi di ${age < 2 ? Math.round(age * 60) + " minuti" : Math.round(age) + " ore"} fa: l'aggiornamento automatico è in ritardo. Premi Ricalcola per averli aggiornati.`);
+  if (d.mancanti && d.mancanti.length) w.push(`⚠️ <b>Totale incompleto</b>: Yahoo non ha dato i prezzi di ${esc(d.mancanti.join(", "))}. Premi Ricalcola tra qualche minuto.`);
+  if (d.non_aggiornati && d.non_aggiornati.length) w.push(`🕒 Prezzo non aggiornato, uso l'ultimo valido: ${esc(d.non_aggiornati.map((x) => x.t + (x.data ? " (" + x.data.slice(8) + "/" + x.data.slice(5, 7) + ")" : "")).join(", "))}.`);
   if (d.provvisori && d.provvisori.length) w.push(`⏳ Importi provvisori: ${esc(d.provvisori.join(", "))}.`);
   $("warns").innerHTML = w.map((x) => `<div class="warn">${x}</div>`).join("");
   document.querySelectorAll(".hzlbl").forEach((e) => e.textContent = hzLabel(S.hz));
@@ -350,7 +355,7 @@ function renderPortafoglio() {
   const fmtPx = (T) => T.ultimo && T.ultimo.prezzo != null ? nf2.format(T.ultimo.prezzo) + " " + (T.ccy === "EUR" ? "€" : T.ccy) : "–";
   $("t-port").innerHTML = `<thead><tr><th>Titolo</th><th>Quantità</th><th>Prezzo</th><th>Oggi</th><th>Valore</th><th>Peso</th><th>Carico</th><th>P&amp;L da carico</th></tr></thead><tbody>`
     + rows.map((r) => `<tr><td><b>${esc(shortT(r.t))}</b><span class="sub">${esc(r.T.nome || r.T.settore)}</span></td>`
-      + `<td>${nf0.format(r.T.qty)}</td><td>${fmtPx(r.T)}<span class="sub">${r.T.ultimo && r.T.ultimo.data ? new Date(r.T.ultimo.data + "T12:00:00").toLocaleDateString("it-IT", { day: "numeric", month: "short" }) : ""}</span></td>`
+      + `<td>${nf0.format(r.T.qty)}</td><td>${fmtPx(r.T)}<span class="sub">${r.T.ultimo && r.T.ultimo.data ? new Date(r.T.ultimo.data + "T12:00:00").toLocaleDateString("it-IT", { day: "numeric", month: "short" }) + (r.T.ultimo.ora ? " · " + r.T.ultimo.ora : "") : ""}</span></td>`
       + `<td class="${cls(r.d1)}">${spct(r.d1)}</td><td>${eur(r.v)}</td><td>${pct(r.w)}</td><td>${eur(r.carico)}</td>`
       + `<td class="${cls(r.upl)}">${seur(r.upl)}<span class="sub">${spct(r.uplp)}</span></td></tr>`).join("")
     + `</tbody><tfoot><tr><td><b>Totale</b></td><td></td><td></td><td></td><td><b>${eur(tot)}</b></td><td>100%</td><td><b>${eur(sumC)}</b></td>`
