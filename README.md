@@ -81,6 +81,12 @@ Riferimenti: GIPS; Bacon, *Practical Portfolio Performance Measurement*, cap. 2.
 - **Cambio passphrase**: aggiorna il secret su GitHub e il `.env`, ricrea il container, premi *Pubblica ora*,
   poi sull'iPad usa «Dimentica la passphrase».
 
+## Aspetto
+
+Tema scuro, stessi colori dell'app sul PC (`views/theme.py`). Sotto i 1000 px di larghezza le sezioni stanno in basso,
+altrimenti sotto il valore. A ogni modifica di `site/` aumentare il numero di versione in `sw.js` (`pf-vN`) e in
+`app.js?v=N` (`index.html` e `sw.js`), altrimenti l'iPad continua a usare i file vecchi.
+
 ## Struttura
 
 ```

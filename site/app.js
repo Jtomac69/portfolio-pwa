@@ -2,11 +2,13 @@
 "use strict";
 
 const HZ = ["1D", "1W", "1M", "3M", "6M", "YTD", "1Y", "2Y"];
-const TABS = [["andamento", "Andamento"], ["titoli", "Titoli"], ["settori", "Settori"], ["rischio", "Rischio"],
-  ["portafoglio", "Portafoglio"]];
+const HZ_LBL = { "1D": "1G", "1W": "1S", "1Y": "1A", "2Y": "2A" };      // etichette come nell'app sul PC
+const TABS = [["andamento", "Andamento", "M3 17l6-6 4 4 8-9M15 6h6v6"], ["titoli", "Titoli", "M5 20V11M12 20V4M19 20v-6"],
+  ["settori", "Settori", "M12 3a9 9 0 1 0 9 9h-9zM16 3.5A9 9 0 0 1 20.5 8H16z"], ["rischio", "Rischio", "M4 18a9 9 0 1 1 16 0M12 14l4-5"],
+  ["portafoglio", "Portafoglio", "M3 8h18v12H3zM8 8V5h8v3M3 13h18"]];
 // stati: colori di stato riservati, sempre con etichetta testuale accanto
-const REGIME_STYLE = { "calma": ["#0ca30c", "Calma"], "normale": ["#9c9c9c", "Normale"],
-  "agitata": ["#fab219", "Agitata"], "molto agitata": ["#d03b3b", "Molto agitata"] };
+const REGIME_STYLE = { "calma": ["#53c556", "Calma"], "normale": ["#9aa3af", "Normale"],
+  "agitata": ["#fbb315", "Agitata"], "molto agitata": ["#e5484d", "Molto agitata"] };
 // colore per settore: posizione fissa (segue l'entità, non la classifica)
 const SECTOR_ORDER = ["Tech/Growth", "Energy", "Difesa", "Banche", "Utility", "Oro/Commodities", "Pharma",
   "Beni di consumo", "Assicurazioni", "Industriali", "Telecom", "Altro"];
@@ -186,7 +188,7 @@ function lineChart(host, x, lines, opt) {
   for (const t of ticks) {
     el("line", { x1: m.l, x2: W - m.r, y1: Y(t), y2: Y(t), stroke: t === 0 ? "var(--axis)" : "var(--grid)",
       "stroke-width": t === 0 ? 1.5 : 1 }, svg);
-    const tx = el("text", { x: W - m.r + 6, y: Y(t) + 4, fill: "var(--ink2)", "font-size": 11,
+    const tx = el("text", { x: W - m.r + 6, y: Y(t) + 4, fill: "var(--ink2)", "font-size": 12,
       style: "font-variant-numeric: tabular-nums" }, svg);
     tx.textContent = opt.fmtY(t, true);
   }
@@ -197,9 +199,13 @@ function lineChart(host, x, lines, opt) {
     const i = Math.round(k * (n - 1) / (nx - 1));
     const lbl = fmtX(x[i], opt.hz, isTime);
     if (lbl === lastLbl) continue; lastLbl = lbl;
-    const tx = el("text", { x: X(i), y: H - 6, fill: "var(--ink2)", "font-size": 11,
+    const tx = el("text", { x: X(i), y: H - 6, fill: "var(--ink2)", "font-size": 12,
       "text-anchor": k === 0 ? "start" : k === nx - 1 ? "end" : "middle" }, svg);
     tx.textContent = lbl;
+  }
+  if (lines.length === 1 && n > 1 && lines[0].y.every((v) => v != null && isFinite(v))) {
+    const y0 = Y(0), pts = lines[0].y.map((v, i) => X(i).toFixed(1) + " " + Y(v).toFixed(1)).join("L");
+    el("path", { d: `M${X(0)} ${y0}L${pts}L${X(n - 1)} ${y0}Z`, fill: lines[0].color, "fill-opacity": .14 }, svg);
   }
   for (const l of lines) {
     let dstr = "", pen = false;
@@ -207,7 +213,7 @@ function lineChart(host, x, lines, opt) {
       if (v == null || !isFinite(v)) { pen = false; return; }
       dstr += (pen ? "L" : "M") + X(i).toFixed(1) + " " + Y(v).toFixed(1); pen = true;
     });
-    el("path", { d: dstr, fill: "none", stroke: l.color, "stroke-width": l.width || 2, "stroke-linejoin": "round",
+    el("path", { d: dstr, fill: "none", stroke: l.color, "stroke-width": l.width || (lines.length === 1 ? 2.4 : 2), "stroke-linejoin": "round",
       "stroke-linecap": "round" }, svg);
   }
   // valore finale etichettato (solo con una serie)
@@ -252,13 +258,19 @@ const hzLabel = (hz) => ({ "1D": "oggi", "1W": "1 settimana", "1M": "1 mese", "3
 
 function renderHeader() {
   const d = S.data, all = d.tick;
-  const st = periodStats(all, S.hz);
+  const st = periodStats(all, S.hz), open = openTickers();
+  const cost = open.reduce((s, t) => s + (d.titoli[t].costo_eur || 0), 0), pl = agg(open, "v", d.n - 1) - cost;
   $("total").textContent = eur(st.v);
-  $("hchg").innerHTML = `<span class="${cls(st.eur)}">${seur(st.eur)} · ${spct(st.pct)}</span> <span class="small">${hzLabel(S.hz)}</span>`;
+  const now = new Date(), iso = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((x) => String(x).padStart(2, "0")).join("-");
+  const kpi = (l, e, p) => `<div><span class="lbl">${l}</span><b class="${cls(e)}">${seur(e)} · ${spct(p)}</b></div>`;
+  const day = periodStats(all, "1D");
+  $("kpis").innerHTML = kpi(d.date[d.n - 1] === iso ? "Oggi" : "Ultima seduta", day.eur, day.pct)
+    + (S.hz === "1D" ? "" : kpi(hzLabel(S.hz)[0].toUpperCase() + hzLabel(S.hz).slice(1), st.eur, st.pct))
+    + kpi("Rispetto al costo", pl, cost ? pl / cost : null);
   const gen = new Date(d.generato);
   const age = (Date.now() - gen) / 3600e3;
-  $("stamp").innerHTML = `Prezzi aggiornati: ${gen.toLocaleString("it-IT", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}`
-    + `<br>Ultima seduta: ${new Date(d.date[d.n - 1] + "T12:00:00").toLocaleDateString("it-IT")}`;
+  $("stamp").innerHTML = `Prezzi aggiornati ${gen.toLocaleString("it-IT", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}`
+    + ` · ultima seduta ${new Date(d.date[d.n - 1] + "T12:00:00").toLocaleDateString("it-IT")}`;
   const w = [];
   const wd = new Date().getDay();
   if (age > 26 && wd >= 2 && wd <= 6) w.push(`Dati vecchi di ${Math.round(age)} ore: controlla che l'aggiornamento automatico su GitHub sia attivo.`);
@@ -267,7 +279,7 @@ function renderHeader() {
     w.push(`🕒 Prezzi di ${age < 2 ? Math.round(age * 60) + " minuti" : Math.round(age) + " ore"} fa: l'aggiornamento automatico è in ritardo. Premi Ricalcola per averli aggiornati.`);
   if (d.mancanti && d.mancanti.length) w.push(`⚠️ <b>Totale incompleto</b>: Yahoo non ha dato i prezzi di ${esc(d.mancanti.join(", "))}. Premi Ricalcola tra qualche minuto.`);
   if (d.non_aggiornati && d.non_aggiornati.length) w.push(`🕒 Prezzo non aggiornato, uso l'ultimo valido: ${esc(d.non_aggiornati.map((x) => x.t + (x.data ? " (" + x.data.slice(8) + "/" + x.data.slice(5, 7) + ")" : "")).join(", "))}.`);
-  if (d.provvisori && d.provvisori.length) w.push(`⏳ Importi provvisori: ${esc(d.provvisori.join(", "))}.`);
+  if (d.provvisori && d.provvisori.length) w.push(`⏳ Importi provvisori: ${esc(d.provvisori.join(", ").replace(/(\d{4})-(\d\d)-(\d\d)/g, "$3/$2/$1"))}.`);
   $("warns").innerHTML = w.map((x) => `<div class="warn">${x}</div>`).join("");
   document.querySelectorAll(".hzlbl").forEach((e) => e.textContent = hzLabel(S.hz));
 }
@@ -284,6 +296,19 @@ function renderPortChart() {
   $("c-port-note").textContent = (sr.intraday ? "Dati ogni 15 minuti, " : "Chiusure giornaliere, ")
     + (S.unit === "pct" ? "rendimento time-weighted (esclude l'effetto di acquisti e vendite)." : "P&L cumulato in € (esclude il denaro versato o prelevato).")
     + " Dividendi lordi inclusi.";
+}
+/* Titoli che hanno contribuito di più (in €) nel periodo, compresi quelli venduti; composizione per settore. */
+function renderMovers() {
+  const d = S.data;
+  const r = activeTickers(S.hz).map((t) => ({ t, e: periodStats([t], S.hz).eur })).sort((a, b) => b.e - a.e);
+  const top = r.filter((x) => x.e > 0).slice(0, 4), bot = r.filter((x) => x.e < 0).slice(-4);
+  const mx = Math.max(...top.concat(bot).map((x) => Math.abs(x.e)), 1);
+  const row = (x) => `<div class="mv"><b>${esc(shortT(x.t))}</b><div class="track"><i style="width:${Math.abs(x.e) / mx * 100}%;background:${x.e > 0 ? "var(--up)" : "var(--down)"}"></i></div><span class="${cls(x.e)}">${seur(x.e)}</span></div>`;
+  $("movers").innerHTML = top.concat(bot).map(row).join("") || `<div class="small">Nessuna variazione nel periodo.</div>`;
+  const tot = agg(d.tick, "v", d.n - 1);
+  const c = d.sectors.map((s) => ({ s, v: agg(openTickers().filter((t) => d.titoli[t].settore === s), "v", d.n - 1) })).filter((x) => x.v > 0).sort((a, b) => b.v - a.v);
+  $("comp").innerHTML = `<div class="comp">` + c.map((x) => `<i style="flex:${x.v / tot} 0 0;background:${sectColor(x.s)}"></i>`).join("") + `</div>`
+    + c.map((x) => `<div class="cl"><span><span class="sw" style="background:${sectColor(x.s)}"></span>${esc(x.s)}</span><b>${pct(x.v / tot)}</b></div>`).join("");
 }
 const compactEur = (v) => Math.abs(v) >= 1e6 ? nf2.format(v / 1e6) + " M" : Math.abs(v) >= 1e3 ? nf0.format(v / 1e3) + "k" : nf0.format(v);
 
@@ -326,8 +351,8 @@ function renderSettori() {
   }
   lineChart($("c-sect"), x || [], lines, { hz, label: "Rendimento per settore",
     fmtY: (v, axis) => axis ? nf2.format(v * 100).replace(/,00$/, "") + "%" : spct(v) });
-  $("leg-sect").innerHTML = sects.map((s) => `<span data-s="${esc(s)}" class="${S.hidden.has(s) ? "off" : ""}"><span class="sw" style="background:${sectColor(s)}"></span>${esc(s)}</span>`).join("")
-    + `<span class="small" style="cursor:default">· tocca per nascondere</span>`;
+  $("leg-sect").innerHTML = sects.map((s) => `<button data-s="${esc(s)}" aria-pressed="${!S.hidden.has(s)}" class="${S.hidden.has(s) ? "off" : ""}"><span class="sw" style="background:${sectColor(s)}"></span>${esc(s)}</button>`).join("")
+    + `<span class="small">tocca per nascondere</span>`;
   $("leg-sect").querySelectorAll("[data-s]").forEach((e) => e.onclick = () => {
     const s = e.dataset.s; S.hidden.has(s) ? S.hidden.delete(s) : S.hidden.add(s); renderSettori();
   });
@@ -383,19 +408,19 @@ function renderRischio() {
   $("r-body").classList.toggle("hidden", !rk);
   if (!rk) return;
   $("r-since").textContent = `composizione attuale dal ${fmtD(rk.dal)}`;
-  const v20 = rk.vol["20"], st = REGIME_STYLE[rk.regime] || ["#9c9c9c", rk.regime || "–"];
+  const v20 = rk.vol["20"], st = REGIME_STYLE[rk.regime] || ["#9aa3af", rk.regime || "–"];
   const g = rk.garch;
   $("r-regime").innerHTML =
     `<div class="badge"><span class="dot" style="background:${st[0]}"></span>${esc(st[1])}</div>`
     + `<div class="kv">`
-    + `<div><span>Volatilità 20 sedute</span><b>${pct(v20.attuale)}</b><span>${nf0.format(v20.percentile * 100)}° percentile storico</span></div>`
+    + `<div><span>Volatilità 20 sedute</span><b>${pct(v20.attuale)}</b><div class="track"><i style="width:${v20.percentile * 100}%;background:${st[0]}"></i></div><span>${nf0.format(v20.percentile * 100)}° percentile storico</span></div>`
     + (g ? `<div><span>Prevista prossime 20 sedute</span><b>${pct(g.term["20"])}</b><span>lungo periodo ${pct(g.lungo)} · emivita ${nf0.format(g.emivita)} sedute</span></div>` : "")
     + `<div><span>Dispersione (carta EWMS)</span><b>${rk.cc.dispersione.startsWith("fuori") ? "fuori limite" : rk.cc.dispersione.startsWith("in") ? "normale" : "sotto la norma"}</b><span>${rk.cc.fuori_60} sedute fuori limite su 60</span></div>`
     + `<div><span>Direzione (carta EWMA)</span><b>${rk.cc.media.startsWith("in") ? "in controllo" : rk.cc.media.includes("negativa") ? "deriva negativa" : "deriva positiva"}</b><span>media giornaliera rispetto al normale</span></div>`
     + `</div>`
-    + `<table><thead><tr><th>Finestra</th><th>Oggi</th><th>Mediana</th><th>75°</th><th>Max</th><th>Percentile</th></tr></thead><tbody>`
+    + `<div class="scroll"><table><thead><tr><th>Finestra</th><th>Oggi</th><th>Mediana</th><th>75°</th><th>Max</th><th>Percentile</th></tr></thead><tbody>`
     + Object.entries(rk.vol).map(([w, x]) => `<tr><td>${w} sedute</td><td><b>${pct(x.attuale)}</b></td><td>${pct(x.mediana)}</td><td>${pct(x.p75)}</td><td>${pct(x.max)}</td><td>${nf0.format(x.percentile * 100)}°</td></tr>`).join("")
-    + `</tbody></table><div class="small" style="margin-top:6px">La volatilità è la parte prevedibile del rischio (si raggruppa nel tempo); la direzione dei prezzi no. Vista descrittiva, non un segnale operativo.</div>`;
+    + `</tbody></table></div><div class="small" style="margin-top:6px">La volatilità è la parte prevedibile del rischio (si raggruppa nel tempo); la direzione dei prezzi no. Vista descrittiva, non un segnale operativo.</div>`;
 
   const dd = rk.dd;
   let ddHtml = `<div class="kv"><div><span>Distanza dal massimo</span><b class="${cls(dd.attuale)}">${spct(dd.attuale)}</b>`
@@ -421,7 +446,7 @@ function renderRischio() {
     fmtY: (v, axis) => axis ? nf0.format(v * 100) + "%" : spct(v),
   });
   $("c-dd-note").textContent = "Composizione di oggi applicata ai prezzi passati (dividendi inclusi): descrive questo portafoglio, non il rendimento storico del conto."
-    + (S.hz === "1D" || S.hz === "1W" ? " Per 1D e 1W è mostrato l'ultimo mese." : "");
+    + (S.hz === "1D" || S.hz === "1W" ? " Per 1G e 1S è mostrato l'ultimo mese." : "");
 
   $("t-rar").innerHTML = `<thead><tr><th>Orizzonte</th><th>Rendimento</th><th>Frequenza</th><th>Una volta ogni</th></tr></thead><tbody>`
     + rk.rarita.map((x) => `<tr><td>${esc(x.orizzonte.replace(/^1 sedute$/, "1 seduta"))}</td><td class="${cls(x.rendimento)}">${spct(x.rendimento)}</td>`
@@ -443,7 +468,7 @@ function render() {
   if (!S.data) return;
   renderHeader();
   for (const [k] of TABS) $("tab-" + k).classList.toggle("hidden", k !== S.tab);
-  if (S.tab === "andamento") renderPortChart();
+  if (S.tab === "andamento") { renderPortChart(); renderMovers(); }
   if (S.tab === "titoli") renderTitoli();
   if (S.tab === "settori") renderSettori();
   if (S.tab === "portafoglio") renderPortafoglio();
@@ -455,17 +480,17 @@ function render() {
 function saveUI() { store.set(KEY_UI, JSON.stringify({ hz: S.hz, tab: S.tab, unit: S.unit, sort: S.sort, sortSect: S.sortSect })); }
 function syncToggles() {
   document.querySelectorAll("#hz button").forEach((b) => b.classList.toggle("on", b.dataset.k === S.hz));
-  document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("on", b.dataset.k === S.tab));
+  document.querySelectorAll("#tabs button").forEach((b) => { const on = b.dataset.k === S.tab; b.classList.toggle("on", on); on ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current"); });
   document.querySelectorAll("#unit button").forEach((b) => b.classList.toggle("on", b.dataset.u === S.unit));
   document.querySelectorAll("#sortby button").forEach((b) => b.classList.toggle("on", b.dataset.s === S.sort));
   document.querySelectorAll("#sortsect button").forEach((b) => b.classList.toggle("on", b.dataset.s === S.sortSect));
 }
 function setupControls() {
   try { Object.assign(S, JSON.parse(store.get(KEY_UI) || "{}")); } catch (e) { /* */ }
-  $("hz").innerHTML = HZ.map((k) => `<button data-k="${k}">${k}</button>`).join("");
-  $("tabs").innerHTML = TABS.map(([k, l]) => `<button data-k="${k}">${l}</button>`).join("");
+  $("hz").innerHTML = HZ.map((k) => `<button data-k="${k}">${HZ_LBL[k] || k}</button>`).join("");
+  $("tabs").innerHTML = TABS.map(([k, l, i]) => `<button data-k="${k}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${i}"/></svg>${l}</button>`).join("");
   $("hz").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; S.hz = b.dataset.k; syncToggles(); render(); saveUI(); };
-  $("tabs").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; S.tab = b.dataset.k; syncToggles(); render(); saveUI(); };
+  $("tabs").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; S.tab = b.dataset.k; syncToggles(); render(); saveUI(); window.scrollTo(0, 0); };
   $("unit").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; S.unit = b.dataset.u; syncToggles(); render(); saveUI(); };
   $("sortby").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; S.sort = b.dataset.s; syncToggles(); render(); saveUI(); };
   $("sortsect").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; S.sortSect = b.dataset.s; syncToggles(); render(); saveUI(); };
